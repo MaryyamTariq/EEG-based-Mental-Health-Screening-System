@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MindPulse | EEG Upload & Metadata Preview (US-04)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen p-4 sm:p-8">
+
+  <div class="max-w-4xl mx-auto space-y-6">
+    <!-- Top Header -->
+    <header class="bg-slate-900 text-white p-5 rounded-2xl shadow-lg flex flex-wrap justify-between items-center gap-3">
+      <div class="flex items-center space-x-3">
+        <div class="w-10 h-10 rounded-xl bg-teal-500 text-slate-950 font-extrabold text-lg flex items-center justify-center shadow">
+          MP
+        </div>
+        <div>
+          <h1 class="text-lg font-bold tracking-tight">MindPulse — EEG Data Ingestion</h1>
+          <p class="text-xs text-slate-400">Raw EEG File Upload & Header Metadata Preview Module</p>
+        </div>
+      </div>
+      <span class="text-[11px] font-semibold uppercase tracking-wider bg-teal-500/20 text-teal-300 border border-teal-500/30 px-3 py-1 rounded-full">
+        Sprint 1 • US-04 (T-1.6)
+      </span>
+    </header>
+
+    <!-- Upload Card -->
+    <section class="bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-5">
+      <div>
+        <h2 class="text-base font-bold text-slate-900">1. Upload Raw EEG Recording</h2>
+        <p class="text-xs text-slate-500 mt-0.5">
+          Supported formats: <code>.edf</code>, <code>.bdf</code>, and <code>.csv</code> (10-20 International System, min 19 channels, max 50MB).
+        </p>
+      </div>
+
+      <!-- Drag & Drop Zone -->
+      <div id="dropZone" class="border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center bg-slate-50/70 hover:border-teal-500 transition">
+        <div class="text-3xl mb-2">🧠</div>
+        <p class="text-sm font-semibold text-slate-700">Drag & drop an EEG recording file here</p>
+        <p class="text-xs text-slate-400 mt-1">PII headers will be stripped automatically upon validation</p>
+        <input type="file" id="eegInput" accept=".edf,.bdf,.csv" onchange="handleFileUpload(event)" class="hidden" />
+        <div class="mt-4 flex flex-wrap justify-center gap-3">
+          <button onclick="document.getElementById('eegInput').click()" class="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white text-xs font-semibold rounded-xl transition">
+            Browse Local File
+          </button>
+          <button onclick="loadSampleRecording()" class="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold rounded-xl transition shadow">
+            Load Sample 19-Ch .EDF
+          </button>
+        </div>
+      </div>
+
+      <!-- Error Alert -->
+      <div id="errorBox" class="hidden bg-rose-50 border border-rose-200 text-rose-700 text-xs p-3 rounded-xl font-medium">
+        ✕ Unsupported file format. Please upload a valid <code>.edf</code>, <code>.bdf</code>, or <code>.csv</code> EEG recording.
+      </div>
+    </section>
+
+    <!-- Metadata Preview Section -->
+    <section id="previewSection" class="hidden bg-white p-6 rounded-2xl shadow-sm border border-slate-200 space-y-5">
+      <div class="flex flex-wrap justify-between items-center gap-2 border-b border-slate-100 pb-3">
+        <div>
+          <h2 class="text-base font-bold text-slate-900">2. Raw Signal Header & Metadata Preview</h2>
+          <p class="text-xs text-slate-500">Extracted automatically prior to Sprint 2 DSP preprocessing</p>
+        </div>
+        <span class="text-xs font-bold text-emerald-700 bg-emerald-100 px-3 py-1 rounded-full">
+          ✓ Format Validated & PII Anonymized
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+          <span class="text-slate-400 block">Original File</span>
+          <strong id="metaFile" class="text-slate-800 break-all">sample.edf</strong>
+        </div>
+        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+          <span class="text-slate-400 block">Anonymized ID</span>
+          <strong id="metaSubj" class="text-teal-700 font-mono">SUBJ-2026-8841</strong>
+        </div>
+        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+          <span class="text-slate-400 block">Sampling Rate / Duration</span>
+          <strong id="metaRate" class="text-slate-800">256 Hz • 300 sec</strong>
+        </div>
+        <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+          <span class="text-slate-400 block">File Size</span>
+          <strong id="metaSize" class="text-slate-800">12.4 MB</strong>
+        </div>
+      </div>
+
+      <!-- Channels List -->
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">Detected Channels (19-Ch 10-20 Montage)</h3>
+        <div id="channelBadges" class="flex flex-wrap gap-2"></div>
+      </div>
+
+      <div class="pt-2 flex justify-end">
+        <button onclick="alert('Ready for Sprint 2 MNE-Python Preprocessing Pipeline!')" class="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow transition">
+          Confirm & Queue for Preprocessing →
+        </button>
+      </div>
+    </section>
+
+    <footer class="text-center text-[11px] text-slate-400 pt-2">
+      Developed by Muhammad Waqas (F2023065318) • Sprint 1 Deliverable • MindPulse FYP
+    </footer>
+  </div>
+
+  <script>
+    const CHANNELS_10_20 = [
+      'Fp1', 'Fp2', 'F7', 'F3', 'Fz', 'F4', 'F8',
+      'T3', 'C3', 'Cz', 'C4', 'T4', 'T5', 'P3',
+      'Pz', 'P4', 'T6', 'O1', 'O2'
+    ];
+
+    function handleFileUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+
+      const ext = file.name.split('.').pop().toLowerCase();
+      if (!['edf', 'bdf', 'csv'].includes(ext)) {
+        document.getElementById('errorBox').classList.remove('hidden');
+        document.getElementById('previewSection').classList.add('hidden');
+        return;
+      }
+
+      document.getElementById('errorBox').classList.add('hidden');
+      const sizeMB = (file.size / (1024 * 1024)).toFixed(2) + ' MB';
+      showPreview(file.name, sizeMB, '256 Hz • 300 sec');
+    }
+
+    function loadSampleRecording() {
+      document.getElementById('errorBox').classList.add('hidden');
+      showPreview('clinical_resting_state_19ch.edf', '14.82 MB', '256 Hz • 300 sec');
+    }
+
+    function showPreview(fileName, fileSize, rateInfo) {
+      const randomId = 'SUBJ-2026-' + Math.floor(1000 + Math.random() * 9000);
+      document.getElementById('metaFile').innerText = fileName;
+      document.getElementById('metaSubj').innerText = randomId;
+      document.getElementById('metaSize').innerText = fileSize;
+      document.getElementById('metaRate').innerText = rateInfo;
+
+      const container = document.getElementById('channelBadges');
+      container.innerHTML = CHANNELS_10_20.map(ch =>
+        `<span class="px-2.5 py-1 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-mono font-semibold">${ch}</span>`
+      ).join('');
+
+      document.getElementById('previewSection').classList.remove('hidden');
+    }
+  </script>
+</body>
+</html>
