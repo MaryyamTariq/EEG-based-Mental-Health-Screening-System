@@ -6,30 +6,82 @@ function Dashboard() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [licenseFile, setLicenseFile] = useState(null);
+
+  // US-07: Anonymous Patient Profile state
+  const [ageGroup, setAgeGroup] = useState("18-25");
+  const [biologicalSex, setBiologicalSex] = useState("Male");
+  const [baselinePhq9, setBaselinePhq9] = useState("");
+  const [subjectsList, setSubjectsList] = useState([]);
+  const [selectedSubjectId, setSelectedSubjectId] = useState("");
+
+  // US-06 & US-09: EEG Upload + optional follow-up Subject ID & risk level
   const [eegFile, setEegFile] = useState(null);
+  const [riskLevel, setRiskLevel] = useState("Pending");
+  const [eegNotes, setEegNotes] = useState("");
   const [eegRecords, setEegRecords] = useState([]);
+
+  // US-08: Search & Filter state
+  const [filterSubjectId, setFilterSubjectId] = useState("");
+  const [filterRiskLevel, setFilterRiskLevel] = useState("");
+  const [filterStartDate, setFilterStartDate] = useState("");
+  const [filterEndDate, setFilterEndDate] = useState("");
+
+  // US-09: Follow-up Timeline state
+  const [activeTimeline, setActiveTimeline] = useState(null);
+  const [timelineLoading, setTimelineLoading] = useState(false);
+
+  // US-04: Admin users list
   const [usersList, setUsersList] = useState([]);
+
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const handleLogout = () => {
-    localStorage.removeItem("token");
-    localStorage.removeItem("user");
+    localStorage.removeItem("mindpulse_token");
+    localStorage.removeItem("mindpulse_user");
     navigate("/login");
+  };
+
+  const formatError = (err, fallback) => {
+    const detail = err?.response?.data?.detail;
+    if (Array.isArray(detail)) return detail.map((d) => d.msg).join(", ");
+    if (typeof detail === "object" && detail !== null) return JSON.stringify(detail);
+    return detail || fallback;
+  };
+
+  const fetchFilteredRecords = async (overrides = {}) => {
+    const subId = overrides.subject_id !== undefined ? overrides.subject_id : filterSubjectId;
+    const risk = overrides.risk_level !== undefined ? overrides.risk_level : filterRiskLevel;
+    const start = overrides.start_date !== undefined ? overrides.start_date : filterStartDate;
+    const end = overrides.end_date !== undefined ? overrides.end_date : filterEndDate;
+
+    const params = {};
+    if (subId.trim()) params.subject_id = subId.trim();
+    if (risk.trim()) params.risk_level = risk.trim();
+    if (start) params.start_date = `${start}T00:00:00`;
+    if (end) params.end_date = `${end}T23:59:59`;
+
+    const eegRes = await API.get("/eeg/records", { params });
+    setEegRecords(Array.isArray(eegRes.data) ? eegRes.data : []);
+  };
+
+  const fetchSubjects = async () => {
+    const subRes = await API.get("/eeg/subjects");
+    setSubjectsList(Array.isArray(subRes.data) ? subRes.data : []);
   };
 
   const fetchData = async () => {
     try {
       setError("");
-      const storedUser = localStorage.getItem("user");
+      const storedUser = localStorage.getItem("mindpulse_user");
       let currentUser = storedUser ? JSON.parse(storedUser) : null;
 
       try {
         const meRes = await API.get("/auth/me");
         if (meRes.data) {
           currentUser = meRes.data;
-          localStorage.setItem("user", JSON.stringify(currentUser));
+          localStorage.setItem("mindpulse_user", JSON.stringify(currentUser));
         }
       } catch {
         // Fallback to localStorage user if needed
@@ -43,17 +95,19 @@ function Dashboard() {
       setUser(currentUser);
       const role = currentUser.role?.toLowerCase();
 
-      // Load EEG records for Clinician and Researcher
-      if (role === "clinician" || role === "researcher") {
+      if (role === "clinician" || role === "researcher" || role === "admin") {
         try {
-          const eegRes = await API.get("/eeg/records");
-          setEegRecords(Array.isArray(eegRes.data) ? eegRes.data : []);
+          await fetchFilteredRecords();
         } catch {
           setEegRecords([]);
         }
+        try {
+          await fetchSubjects();
+        } catch {
+          setSubjectsList([]);
+        }
       }
 
-      // Load Registered Users for Admin ONLY
       if (role === "admin") {
         try {
           const usersRes = await API.get("/auth/admin/users");
@@ -74,11 +128,57 @@ function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const formatError = (err, fallback) => {
-    const detail = err.response?.data?.detail;
-    if (Array.isArray(detail)) return detail.map((d) => d.msg).join(", ");
-    if (typeof detail === "object" && detail !== null) return JSON.stringify(detail);
-    return detail || fallback;
+  // US-08: Live search/filter effect on filter inputs
+  useEffect(() => {
+    if (!user) return;
+    const timer = setTimeout(() => {
+      fetchFilteredRecords().catch(() => {});
+    }, 250);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterSubjectId, filterRiskLevel, filterStartDate, filterEndDate]);
+
+  const handleResetFilters = async () => {
+    setFilterSubjectId("");
+    setFilterRiskLevel("");
+    setFilterStartDate("");
+    setFilterEndDate("");
+    try {
+      await fetchFilteredRecords({
+        subject_id: "",
+        risk_level: "",
+        start_date: "",
+        end_date: "",
+      });
+    } catch {
+      setError("Could not reset filters.");
+    }
+  };
+
+  // US-07: Create Anonymous Patient Profile
+  const handleCreateSubjectProfile = async (e) => {
+    e.preventDefault();
+    setMessage("");
+    setError("");
+
+    const payload = {
+      age_group: ageGroup,
+      biological_sex: biologicalSex,
+      baseline_phq9: baselinePhq9 === "" ? null : Number(baselinePhq9),
+    };
+
+    try {
+      const res = await API.post("/eeg/subjects", payload);
+      const createdCode = res.data?.subject_code || "";
+      setMessage(`Anonymous profile ${createdCode} created successfully.`);
+      setBaselinePhq9("");
+      if (createdCode) {
+        setSelectedSubjectId(createdCode);
+      }
+      await fetchSubjects();
+    } catch (err) {
+      setError(formatError(err, "Failed to create anonymous patient profile."));
+    }
   };
 
   const handleLicenseUpload = async (e) => {
@@ -100,12 +200,13 @@ function Dashboard() {
       setMessage("Medical license uploaded successfully and sent for Admin verification.");
       setLicenseFile(null);
       e.target.reset();
-      fetchData(); // Refresh user status banner
+      fetchData();
     } catch (err) {
       setError(formatError(err, "License upload failed. Please try again."));
     }
   };
 
+  // US-06 & US-09: EEG Upload (new or follow-up session on existing SUBJ-ID)
   const handleEegUpload = async (e) => {
     e.preventDefault();
     setMessage("");
@@ -117,17 +218,101 @@ function Dashboard() {
 
     const formData = new FormData();
     formData.append("file", eegFile);
+    if (selectedSubjectId.trim()) {
+      formData.append("subject_id", selectedSubjectId.trim().toUpperCase());
+    }
+    if (riskLevel) {
+      formData.append("risk_level", riskLevel);
+    }
+    if (eegNotes.trim()) {
+      formData.append("notes", eegNotes.trim());
+    }
 
     try {
-      await API.post("/eeg/upload", formData, {
+      const res = await API.post("/eeg/upload", formData, {
         headers: { "Content-Type": "multipart/form-data" },
       });
-      setMessage("EEG file uploaded and anonymized successfully.");
+      const assignedId = res.data?.subject_id || "SUBJ";
+      const sessNo = res.data?.session_number || 1;
+      setMessage(`EEG uploaded for ${assignedId} (Session #${sessNo}).`);
       setEegFile(null);
+      setEegNotes("");
       e.target.reset();
-      fetchData();
+      await Promise.all([fetchFilteredRecords(), fetchSubjects()]);
+      if (activeTimeline?.subject?.subject_code === assignedId) {
+        await handleViewTimeline(assignedId);
+      }
     } catch (err) {
       setError(formatError(err, "EEG upload failed. Please try again."));
+    }
+  };
+
+  // US-09: View Longitudinal Follow-Up Timeline
+  const handleViewTimeline = async (subjectCode) => {
+    if (!subjectCode) return;
+    setError("");
+    setTimelineLoading(true);
+    try {
+      const res = await API.get(`/eeg/subjects/${encodeURIComponent(subjectCode)}/timeline`);
+      setActiveTimeline(res.data);
+    } catch (err) {
+      setError(formatError(err, `Could not load timeline for ${subjectCode}.`));
+    } finally {
+      setTimelineLoading(false);
+    }
+  };
+
+  // US-10: Archive Subject & Linked Records with Confirmation Prompt
+  const handleArchiveSubject = async (subjectCode) => {
+    setMessage("");
+    setError("");
+    const confirmed = window.confirm(
+      `Are you sure you want to ARCHIVE ${subjectCode} and its linked EEG records?`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await API.patch(
+        `/eeg/subjects/${encodeURIComponent(subjectCode)}/archive`,
+        null,
+        { params: { confirm: true } }
+      );
+      setMessage(res.data?.message || `${subjectCode} archived.`);
+      if (activeTimeline?.subject?.subject_code === subjectCode) {
+        setActiveTimeline(null);
+      }
+      if (selectedSubjectId === subjectCode) {
+        setSelectedSubjectId("");
+      }
+      await Promise.all([fetchFilteredRecords(), fetchSubjects()]);
+    } catch (err) {
+      setError(formatError(err, `Failed to archive ${subjectCode}.`));
+    }
+  };
+
+  // US-10: Permanently Delete Subject & Linked Records with Confirmation Prompt
+  const handlePermanentDeleteSubject = async (subjectCode) => {
+    setMessage("");
+    setError("");
+    const confirmed = window.confirm(
+      `WARNING: Permanently delete ${subjectCode}, all EEG sessions, and stored files? This action cannot be undone.`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await API.delete(`/eeg/subjects/${encodeURIComponent(subjectCode)}`, {
+        params: { confirm: true },
+      });
+      setMessage(res.data?.message || `${subjectCode} permanently deleted.`);
+      if (activeTimeline?.subject?.subject_code === subjectCode) {
+        setActiveTimeline(null);
+      }
+      if (selectedSubjectId === subjectCode) {
+        setSelectedSubjectId("");
+      }
+      await Promise.all([fetchFilteredRecords(), fetchSubjects()]);
+    } catch (err) {
+      setError(formatError(err, `Failed to permanently delete ${subjectCode}.`));
     }
   };
 
@@ -151,11 +336,14 @@ function Dashboard() {
 
   const getStatusBadgeStyle = (status) => {
     const normalized = (status || "Pending").toLowerCase();
-    if (normalized === "approved") {
+    if (normalized === "approved" || normalized === "low") {
       return { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" };
     }
-    if (normalized === "rejected") {
+    if (normalized === "rejected" || normalized === "high") {
       return { background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5" };
+    }
+    if (normalized === "moderate") {
+      return { background: "#ffedd5", color: "#9a3412", border: "1px solid #fdba74" };
     }
     return { background: "#fef9c3", color: "#854d0e", border: "1px solid #fde047" };
   };
@@ -172,9 +360,10 @@ function Dashboard() {
 
   const role = user?.role?.toLowerCase();
   const doctorStatus = user?.verification_status || "Pending";
+  const canManageRecords = role === "clinician" || role === "admin";
 
   return (
-    <div style={{ maxWidth: "1100px", margin: "24px auto", padding: "0 16px" }}>
+    <div style={{ maxWidth: "1150px", margin: "24px auto", padding: "0 16px" }}>
       {/* Header */}
       <div
         style={{
@@ -278,7 +467,7 @@ function Dashboard() {
         </div>
       )}
 
-      {/* CLINICIAN ONLY: US-02 (Hidden once Approved) & US-06 Upload Cards */}
+      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09 EEG Upload */}
       {role === "clinician" && (
         <div
           style={{
@@ -314,6 +503,68 @@ function Dashboard() {
             </form>
           )}
 
+          {/* US-07: Anonymous Patient Profile Form */}
+          <form
+            onSubmit={handleCreateSubjectProfile}
+            style={{
+              background: "#fff",
+              borderRadius: "12px",
+              padding: "20px",
+              boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
+            }}
+          >
+            <h3 style={{ marginTop: 0 }}>Anonymous Patient Profile (US-07)</h3>
+            <p style={{ color: "#666", fontSize: "14px" }}>
+              Create an anonymized profile linked to a generated SUBJ-ID (no PII stored).
+            </p>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Age Group
+            </label>
+            <select
+              value={ageGroup}
+              onChange={(e) => setAgeGroup(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+            >
+              <option value="18-25">18-25</option>
+              <option value="26-35">26-35</option>
+              <option value="36-45">36-45</option>
+              <option value="46-60">46-60</option>
+              <option value="60+">60+</option>
+            </select>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Biological Sex
+            </label>
+            <select
+              value={biologicalSex}
+              onChange={(e) => setBiologicalSex(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+            >
+              <option value="Male">Male</option>
+              <option value="Female">Female</option>
+              <option value="Other">Other</option>
+            </select>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Baseline PHQ-9 Score (Optional, 0–27)
+            </label>
+            <input
+              type="number"
+              min="0"
+              max="27"
+              placeholder="e.g., 12"
+              value={baselinePhq9}
+              onChange={(e) => setBaselinePhq9(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "14px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+            />
+
+            <button className="btn" type="submit" style={{ width: "100%" }}>
+              Generate Anonymous SUBJ-ID
+            </button>
+          </form>
+
+          {/* US-06 & US-09: EEG Upload (New or Follow-Up Session) */}
           <form
             onSubmit={handleEegUpload}
             style={{
@@ -323,10 +574,55 @@ function Dashboard() {
               boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
             }}
           >
-            <h3 style={{ marginTop: 0 }}>EEG Upload &amp; Anonymization (US-06)</h3>
+            <h3 style={{ marginTop: 0 }}>EEG Upload & Follow-Up (US-06, US-09)</h3>
             <p style={{ color: "#666", fontSize: "14px" }}>
-              Upload .edf, .bdf, .csv, or .txt (max 50 MB). PII is stripped automatically.
+              Select an existing SUBJ-ID for follow-up or leave blank to auto-assign a new one.
             </p>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Subject ID (Optional for Follow-Up)
+            </label>
+            <input
+              type="text"
+              list="subject-code-options"
+              placeholder="e.g., SUBJ-1026"
+              value={selectedSubjectId}
+              onChange={(e) => setSelectedSubjectId(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+            />
+            <datalist id="subject-code-options">
+              {subjectsList.map((s) => (
+                <option key={s.id} value={s.subject_code}>
+                  {`${s.subject_code} (${s.age_group}, ${s.biological_sex})`}
+                </option>
+              ))}
+            </datalist>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Initial Screening Risk Tag
+            </label>
+            <select
+              value={riskLevel}
+              onChange={(e) => setRiskLevel(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+            >
+              <option value="Pending">Pending</option>
+              <option value="Low">Low</option>
+              <option value="Moderate">Moderate</option>
+              <option value="High">High</option>
+            </select>
+
+            <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
+              Session Notes (Optional)
+            </label>
+            <input
+              type="text"
+              placeholder="e.g., Week 2 follow-up recording"
+              value={eegNotes}
+              onChange={(e) => setEegNotes(e.target.value)}
+              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+            />
+
             <input
               type="file"
               accept=".edf,.bdf,.csv,.txt"
@@ -340,8 +636,8 @@ function Dashboard() {
         </div>
       )}
 
-      {/* CLINICIAN & RESEARCHER: Anonymized EEG Records */}
-      {(role === "clinician" || role === "researcher") && (
+      {/* US-08 & US-09 & US-10: Search, Filter, Records Table, Timeline & Retention Controls */}
+      {(role === "clinician" || role === "researcher" || role === "admin") && (
         <div
           style={{
             background: "#fff",
@@ -351,38 +647,278 @@ function Dashboard() {
             marginBottom: "20px",
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Anonymized EEG Records</h3>
+          <h3 style={{ marginTop: 0 }}>Anonymized EEG Screenings (US-08, US-09, US-10)</h3>
+
+          {/* US-08: Search & Filter Controls */}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+              gap: "10px",
+              marginBottom: "14px",
+              alignItems: "end",
+            }}
+          >
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
+                Search Subject ID
+              </label>
+              <input
+                type="text"
+                placeholder="e.g., SUBJ-1026"
+                value={filterSubjectId}
+                onChange={(e) => setFilterSubjectId(e.target.value)}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
+                Risk Level
+              </label>
+              <select
+                value={filterRiskLevel}
+                onChange={(e) => setFilterRiskLevel(e.target.value)}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1" }}
+              >
+                <option value="">All Risk Levels</option>
+                <option value="Pending">Pending</option>
+                <option value="Low">Low</option>
+                <option value="Moderate">Moderate</option>
+                <option value="High">High</option>
+              </select>
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
+                From Date
+              </label>
+              <input
+                type="date"
+                value={filterStartDate}
+                onChange={(e) => setFilterStartDate(e.target.value)}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+              />
+            </div>
+
+            <div>
+              <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
+                To Date
+              </label>
+              <input
+                type="date"
+                value={filterEndDate}
+                onChange={(e) => setFilterEndDate(e.target.value)}
+                style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+              />
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                style={{
+                  width: "100%",
+                  padding: "8px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  cursor: "pointer",
+                  fontWeight: "600",
+                }}
+              >
+                Reset Filters
+              </button>
+            </div>
+          </div>
+
           <p style={{ color: "#666", fontSize: "14px" }}>{eegRecords.length} record(s) found</p>
+
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
               <thead>
                 <tr style={{ borderBottom: "2px solid #e5e7eb" }}>
                   <th style={{ padding: "10px" }}>Subject ID</th>
-                  <th style={{ padding: "10px" }}>Filename</th>
+                  <th style={{ padding: "10px" }}>Session</th>
+                  <th style={{ padding: "10px" }}>Risk Level</th>
+                  <th style={{ padding: "10px" }}>Sanitized File</th>
                   <th style={{ padding: "10px" }}>Status</th>
+                  <th style={{ padding: "10px" }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {eegRecords.length === 0 ? (
                   <tr>
-                    <td colSpan="3" style={{ padding: "12px", color: "#777" }}>
-                      No EEG records uploaded yet.
+                    <td colSpan="6" style={{ padding: "12px", color: "#777" }}>
+                      No matching EEG records found.
                     </td>
                   </tr>
                 ) : (
                   eegRecords.map((rec, idx) => (
                     <tr key={rec.id || idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                      <td style={{ padding: "10px", fontWeight: "600" }}>
-                        {rec.subject_id || `SUBJ-${rec.id || idx + 1}`}
+                      <td style={{ padding: "10px", fontWeight: "600" }}>{rec.subject_id}</td>
+                      <td style={{ padding: "10px" }}>#{rec.session_number || 1}</td>
+                      <td style={{ padding: "10px" }}>
+                        <span
+                          style={{
+                            ...getStatusBadgeStyle(rec.risk_level),
+                            padding: "4px 10px",
+                            borderRadius: "999px",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            display: "inline-block",
+                          }}
+                        >
+                          {rec.risk_level || "Pending"}
+                        </span>
                       </td>
-                      <td style={{ padding: "10px" }}>{rec.filename || rec.file_name || "N/A"}</td>
-                      <td style={{ padding: "10px" }}>{rec.status || "Anonymized"}</td>
+                      <td style={{ padding: "10px" }}>
+                        {rec.sanitized_filename || rec.filename || "N/A"}
+                      </td>
+                      <td style={{ padding: "10px" }}>
+                        {rec.is_archived ? "Archived" : rec.anonymization_status || "Anonymized"}
+                      </td>
+                      <td style={{ padding: "10px", display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                        <button
+                          type="button"
+                          onClick={() => handleViewTimeline(rec.subject_id)}
+                          style={{
+                            background: "#0284c7",
+                            color: "#fff",
+                            border: "none",
+                            padding: "6px 10px",
+                            borderRadius: "6px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                          }}
+                        >
+                          Timeline
+                        </button>
+
+                        {canManageRecords && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={Boolean(rec.is_archived)}
+                              onClick={() => handleArchiveSubject(rec.subject_id)}
+                              style={{
+                                background: rec.is_archived ? "#cbd5e1" : "#f59e0b",
+                                color: "#fff",
+                                border: "none",
+                                padding: "6px 10px",
+                                borderRadius: "6px",
+                                cursor: rec.is_archived ? "not-allowed" : "pointer",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                              }}
+                            >
+                              {rec.is_archived ? "Archived" : "Archive"}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handlePermanentDeleteSubject(rec.subject_id)}
+                              style={{
+                                background: "#dc2626",
+                                color: "#fff",
+                                border: "none",
+                                padding: "6px 10px",
+                                borderRadius: "6px",
+                                cursor: "pointer",
+                                fontSize: "12px",
+                                fontWeight: "600",
+                              }}
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
+                      </td>
                     </tr>
                   ))
                 )}
               </tbody>
             </table>
           </div>
+
+          {/* US-09: Longitudinal Follow-Up Timeline Panel */}
+          {timelineLoading && <p style={{ marginTop: "14px", color: "#555" }}>Loading timeline...</p>}
+          {activeTimeline && !timelineLoading && (
+            <div
+              style={{
+                marginTop: "18px",
+                padding: "16px",
+                borderRadius: "10px",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px" }}>
+                <div>
+                  <h4 style={{ margin: 0 }}>
+                    Follow-Up Timeline — {activeTimeline.subject?.subject_code} (
+                    {activeTimeline.total_sessions} session
+                    {activeTimeline.total_sessions !== 1 ? "s" : ""})
+                  </h4>
+                  <p style={{ margin: "4px 0 0", fontSize: "13px", color: "#475569" }}>
+                    Age Group: <strong>{activeTimeline.subject?.age_group}</strong> | Sex:{" "}
+                    <strong>{activeTimeline.subject?.biological_sex}</strong> | Baseline PHQ-9:{" "}
+                    <strong>{activeTimeline.subject?.baseline_phq9 ?? "N/A"}</strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveTimeline(null)}
+                  style={{
+                    background: "#64748b",
+                    color: "#fff",
+                    border: "none",
+                    padding: "6px 12px",
+                    borderRadius: "6px",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                  }}
+                >
+                  Close
+                </button>
+              </div>
+
+              <div style={{ marginTop: "12px", display: "grid", gap: "8px" }}>
+                {(activeTimeline.timeline || []).map((item) => (
+                  <div
+                    key={item.id}
+                    style={{
+                      background: "#fff",
+                      padding: "10px 14px",
+                      borderRadius: "8px",
+                      border: "1px solid #e2e8f0",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      flexWrap: "wrap",
+                      gap: "8px",
+                    }}
+                  >
+                    <div>
+                      <strong>Session #{item.session_number}</strong> —{" "}
+                      <span>{item.sanitized_filename}</span>
+                      {item.notes && (
+                        <div style={{ fontSize: "12px", color: "#475569", marginTop: "2px" }}>
+                          Notes: {item.notes}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ fontSize: "12px", color: "#475569", textAlign: "right" }}>
+                      <div>
+                        Risk: <strong>{item.risk_level}</strong>
+                      </div>
+                      <div>{new Date(item.created_at).toLocaleString()}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
