@@ -25,11 +25,12 @@ LICENSE_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 ALLOWED_LICENSE_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg"}
 
 
+# -------------------- Pydantic Schemas --------------------
 class RegisterRequest(BaseModel):
     full_name: str = Field(..., min_length=2, max_length=120)
     email: EmailStr
     password: str = Field(..., min_length=8, max_length=128)
-    role: str = Field(default="clinician")
+    role: str = Field(default="clinician")  # clinician, admin, researcher
 
 
 class TokenResponse(BaseModel):
@@ -52,12 +53,14 @@ class UserResponse(BaseModel):
         from_attributes = True
 
 
+# -------------------- Helper Function --------------------
 def log_action(db: Session, email: Optional[str], action: str, details: str = ""):
     entry = AuditLog(user_email=email, action=action, details=details)
     db.add(entry)
     db.commit()
 
 
+# -------------------- US-01: Register & Login --------------------
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
 def register_user(payload: RegisterRequest, db: Session = Depends(get_db)):
     valid_roles = {"clinician", "admin", "researcher"}
@@ -106,6 +109,7 @@ def login_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
+    # Reset inactivity timer on login (US-05)
     user.last_active_at = datetime.now(timezone.utc)
     db.commit()
 
@@ -120,6 +124,7 @@ def login_user(
     )
 
 
+# -------------------- US-02: License Upload --------------------
 @router.post("/upload-license")
 async def upload_license(
     file: UploadFile = File(...),
@@ -137,7 +142,7 @@ async def upload_license(
     file_path = LICENSE_UPLOAD_DIR / safe_filename
 
     contents = await file.read()
-    if len(contents) > 5 * 1024 * 1024:
+    if len(contents) > 5 * 1024 * 1024:  # 5 MB limit
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="File size exceeds the 5 MB limit.",
@@ -158,6 +163,7 @@ async def upload_license(
     }
 
 
+# -------------------- US-04: Protected Profile & Admin RBAC --------------------
 @router.get("/me", response_model=UserResponse)
 def get_my_profile(current_user: User = Depends(get_current_user)):
     return current_user
