@@ -14,8 +14,11 @@ function Dashboard() {
   const [subjectsList, setSubjectsList] = useState([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState("");
 
-  // US-06 & US-09: EEG Upload + optional follow-up Subject ID & risk level
+  // US-06, US-09 & US-11: EEG Upload + Drag & Drop + Live Progress Bar
   const [eegFile, setEegFile] = useState(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isUploading, setIsUploading] = useState(false);
   const [riskLevel, setRiskLevel] = useState("Pending");
   const [eegNotes, setEegNotes] = useState("");
   const [eegRecords, setEegRecords] = useState([]);
@@ -32,10 +35,11 @@ function Dashboard() {
 
   // US-04: Admin users list
   const [usersList, setUsersList] = useState([]);
-
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+
+  const ALLOWED_EEG_EXTENSIONS = [".edf", ".bdf", ".csv", ".txt"];
 
   const handleLogout = () => {
     localStorage.removeItem("mindpulse_token");
@@ -55,13 +59,11 @@ function Dashboard() {
     const risk = overrides.risk_level !== undefined ? overrides.risk_level : filterRiskLevel;
     const start = overrides.start_date !== undefined ? overrides.start_date : filterStartDate;
     const end = overrides.end_date !== undefined ? overrides.end_date : filterEndDate;
-
     const params = {};
     if (subId.trim()) params.subject_id = subId.trim();
     if (risk.trim()) params.risk_level = risk.trim();
     if (start) params.start_date = `${start}T00:00:00`;
     if (end) params.end_date = `${end}T23:59:59`;
-
     const eegRes = await API.get("/eeg/records", { params });
     setEegRecords(Array.isArray(eegRes.data) ? eegRes.data : []);
   };
@@ -76,7 +78,6 @@ function Dashboard() {
       setError("");
       const storedUser = localStorage.getItem("mindpulse_user");
       let currentUser = storedUser ? JSON.parse(storedUser) : null;
-
       try {
         const meRes = await API.get("/auth/me");
         if (meRes.data) {
@@ -86,15 +87,12 @@ function Dashboard() {
       } catch {
         // Fallback to localStorage user if needed
       }
-
       if (!currentUser) {
         navigate("/login");
         return;
       }
-
       setUser(currentUser);
       const role = currentUser.role?.toLowerCase();
-
       if (role === "clinician" || role === "researcher" || role === "admin") {
         try {
           await fetchFilteredRecords();
@@ -107,7 +105,6 @@ function Dashboard() {
           setSubjectsList([]);
         }
       }
-
       if (role === "admin") {
         try {
           const usersRes = await API.get("/auth/admin/users");
@@ -160,13 +157,11 @@ function Dashboard() {
     e.preventDefault();
     setMessage("");
     setError("");
-
     const payload = {
       age_group: ageGroup,
       biological_sex: biologicalSex,
       baseline_phq9: baselinePhq9 === "" ? null : Number(baselinePhq9),
     };
-
     try {
       const res = await API.post("/eeg/subjects", payload);
       const createdCode = res.data?.subject_code || "";
@@ -189,10 +184,8 @@ function Dashboard() {
       setError("Please select a medical license file first.");
       return;
     }
-
     const formData = new FormData();
     formData.append("file", licenseFile);
-
     try {
       await API.post("/auth/upload-license", formData, {
         headers: { "Content-Type": "multipart/form-data" },
@@ -206,16 +199,56 @@ function Dashboard() {
     }
   };
 
-  // US-06 & US-09: EEG Upload (new or follow-up session on existing SUBJ-ID)
+  // US-11: Validate selected or dropped EEG file
+  const validateAndSetEegFile = (file) => {
+    if (!file) return;
+    setError("");
+    setMessage("");
+    const lowerName = file.name.toLowerCase();
+    const isValidExt = ALLOWED_EEG_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+    if (!isValidExt) {
+      setError("Invalid file format. Please upload a .edf, .bdf, .csv, or .txt EEG file.");
+      setEegFile(null);
+      return;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      setError("File exceeds the 50 MB maximum size limit.");
+      setEegFile(null);
+      return;
+    }
+    setEegFile(file);
+    setUploadProgress(0);
+  };
+
+  const handleDragOver = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    const droppedFile = e.dataTransfer?.files?.[0];
+    validateAndSetEegFile(droppedFile);
+  };
+
+  // US-06, US-09 & US-11: EEG Upload with Live Progress Bar
   const handleEegUpload = async (e) => {
     e.preventDefault();
     setMessage("");
     setError("");
     if (!eegFile) {
-      setError("Please select an EEG file first.");
+      setError("Please drag & drop or select an EEG file first.");
       return;
     }
-
     const formData = new FormData();
     formData.append("file", eegFile);
     if (selectedSubjectId.trim()) {
@@ -228,13 +261,25 @@ function Dashboard() {
       formData.append("notes", eegNotes.trim());
     }
 
+    setIsUploading(true);
+    setUploadProgress(0);
+
     try {
       const res = await API.post("/eeg/upload", formData, {
         headers: { "Content-Type": "multipart/form-data" },
+        onUploadProgress: (progressEvent) => {
+          if (progressEvent.total) {
+            const percentCompleted = Math.round(
+              (progressEvent.loaded * 100) / progressEvent.total
+            );
+            setUploadProgress(percentCompleted);
+          }
+        },
       });
       const assignedId = res.data?.subject_id || "SUBJ";
       const sessNo = res.data?.session_number || 1;
-      setMessage(`EEG uploaded for ${assignedId} (Session #${sessNo}).`);
+      setUploadProgress(100);
+      setMessage(`EEG uploaded successfully for ${assignedId} (Session #${sessNo}).`);
       setEegFile(null);
       setEegNotes("");
       e.target.reset();
@@ -243,7 +288,10 @@ function Dashboard() {
         await handleViewTimeline(assignedId);
       }
     } catch (err) {
+      setUploadProgress(0);
       setError(formatError(err, "EEG upload failed. Please try again."));
+    } finally {
+      setIsUploading(false);
     }
   };
 
@@ -270,7 +318,6 @@ function Dashboard() {
       `Are you sure you want to ARCHIVE ${subjectCode} and its linked EEG records?`
     );
     if (!confirmed) return;
-
     try {
       const res = await API.patch(
         `/eeg/subjects/${encodeURIComponent(subjectCode)}/archive`,
@@ -298,7 +345,6 @@ function Dashboard() {
       `WARNING: Permanently delete ${subjectCode}, all EEG sessions, and stored files? This action cannot be undone.`
     );
     if (!confirmed) return;
-
     try {
       const res = await API.delete(`/eeg/subjects/${encodeURIComponent(subjectCode)}`, {
         params: { confirm: true },
@@ -385,7 +431,6 @@ function Dashboard() {
             Welcome, {user?.full_name || user?.email}
           </p>
         </div>
-
         <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
           <span
             style={{
@@ -467,7 +512,7 @@ function Dashboard() {
         </div>
       )}
 
-      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09 EEG Upload */}
+      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09/US-11 EEG Upload */}
       {role === "clinician" && (
         <div
           style={{
@@ -517,7 +562,6 @@ function Dashboard() {
             <p style={{ color: "#666", fontSize: "14px" }}>
               Create an anonymized profile linked to a generated SUBJ-ID (no PII stored).
             </p>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Age Group
             </label>
@@ -532,7 +576,6 @@ function Dashboard() {
               <option value="46-60">46-60</option>
               <option value="60+">60+</option>
             </select>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Biological Sex
             </label>
@@ -545,7 +588,6 @@ function Dashboard() {
               <option value="Female">Female</option>
               <option value="Other">Other</option>
             </select>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Baseline PHQ-9 Score (Optional, 0–27)
             </label>
@@ -558,13 +600,12 @@ function Dashboard() {
               onChange={(e) => setBaselinePhq9(e.target.value)}
               style={{ width: "100%", padding: "8px", marginBottom: "14px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
             />
-
             <button className="btn" type="submit" style={{ width: "100%" }}>
               Generate Anonymous SUBJ-ID
             </button>
           </form>
 
-          {/* US-06 & US-09: EEG Upload (New or Follow-Up Session) */}
+          {/* US-06, US-09 & US-11: EEG Drag-and-Drop Upload with Live Progress Bar */}
           <form
             onSubmit={handleEegUpload}
             style={{
@@ -574,11 +615,10 @@ function Dashboard() {
               boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
             }}
           >
-            <h3 style={{ marginTop: 0 }}>EEG Upload & Follow-Up (US-06, US-09)</h3>
+            <h3 style={{ marginTop: 0 }}>EEG Upload & Follow-Up (US-06, US-09, US-11)</h3>
             <p style={{ color: "#666", fontSize: "14px" }}>
-              Select an existing SUBJ-ID for follow-up or leave blank to auto-assign a new one.
+              Drag & drop .edf/.bdf files or select an existing SUBJ-ID for follow-up.
             </p>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Subject ID (Optional for Follow-Up)
             </label>
@@ -597,7 +637,6 @@ function Dashboard() {
                 </option>
               ))}
             </datalist>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Initial Screening Risk Tag
             </label>
@@ -611,7 +650,6 @@ function Dashboard() {
               <option value="Moderate">Moderate</option>
               <option value="High">High</option>
             </select>
-
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Session Notes (Optional)
             </label>
@@ -620,17 +658,91 @@ function Dashboard() {
               placeholder="e.g., Week 2 follow-up recording"
               value={eegNotes}
               onChange={(e) => setEegNotes(e.target.value)}
-              style={{ width: "100%", padding: "8px", marginBottom: "10px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
+              style={{ width: "100%", padding: "8px", marginBottom: "12px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
             />
 
-            <input
-              type="file"
-              accept=".edf,.bdf,.csv,.txt"
-              onChange={(e) => setEegFile(e.target.files[0])}
-              style={{ width: "100%", marginBottom: "14px" }}
-            />
-            <button className="btn" type="submit" style={{ width: "100%" }}>
-              Upload EEG File
+            {/* US-11: Drag & Drop Area */}
+            <label
+              onDragOver={handleDragOver}
+              onDragLeave={handleDragLeave}
+              onDrop={handleDrop}
+              style={{
+                display: "block",
+                border: isDragging ? "2px dashed #0077cc" : "2px dashed #94a3b8",
+                background: isDragging ? "#e0f2fe" : "#f8fafc",
+                borderRadius: "10px",
+                padding: "16px",
+                textAlign: "center",
+                cursor: "pointer",
+                marginBottom: "12px",
+                transition: "all 0.2s ease",
+              }}
+            >
+              <input
+                type="file"
+                accept=".edf,.bdf,.csv,.txt"
+                onChange={(e) => validateAndSetEegFile(e.target.files[0])}
+                style={{ display: "none" }}
+              />
+              {eegFile ? (
+                <div style={{ fontSize: "13px", color: "#0f172a" }}>
+                  <strong>{eegFile.name}</strong>
+                  <div style={{ color: "#475569", marginTop: "4px" }}>
+                    {(eegFile.size / (1024 * 1024)).toFixed(2)} MB — Ready to upload
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: "13px", color: "#475569" }}>
+                  <strong>Drag & drop your EEG file here</strong>
+                  <div style={{ marginTop: "4px" }}>or click to browse (.edf, .bdf, .csv, .txt)</div>
+                </div>
+              )}
+            </label>
+
+            {/* US-11: Live Upload Progress Bar */}
+            {(isUploading || uploadProgress > 0) && (
+              <div style={{ marginBottom: "12px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    fontSize: "12px",
+                    fontWeight: "600",
+                    marginBottom: "4px",
+                    color: "#0369a1",
+                  }}
+                >
+                  <span>{isUploading ? "Uploading..." : "Upload Complete"}</span>
+                  <span>{uploadProgress}%</span>
+                </div>
+                <div
+                  style={{
+                    width: "100%",
+                    height: "8px",
+                    background: "#e2e8f0",
+                    borderRadius: "999px",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${uploadProgress}%`,
+                      height: "100%",
+                      background: uploadProgress === 100 ? "#16a34a" : "#0077cc",
+                      transition: "width 0.2s ease",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              className="btn"
+              type="submit"
+              disabled={isUploading}
+              style={{ width: "100%", opacity: isUploading ? 0.7 : 1 }}
+            >
+              {isUploading ? `Uploading (${uploadProgress}%)...` : "Upload EEG File"}
             </button>
           </form>
         </div>
@@ -648,7 +760,6 @@ function Dashboard() {
           }}
         >
           <h3 style={{ marginTop: 0 }}>Anonymized EEG Screenings (US-08, US-09, US-10)</h3>
-
           {/* US-08: Search & Filter Controls */}
           <div
             style={{
@@ -671,7 +782,6 @@ function Dashboard() {
                 style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
               />
             </div>
-
             <div>
               <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
                 Risk Level
@@ -688,7 +798,6 @@ function Dashboard() {
                 <option value="High">High</option>
               </select>
             </div>
-
             <div>
               <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
                 From Date
@@ -700,7 +809,6 @@ function Dashboard() {
                 style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
               />
             </div>
-
             <div>
               <label style={{ display: "block", fontSize: "12px", fontWeight: "600", marginBottom: "4px" }}>
                 To Date
@@ -712,7 +820,6 @@ function Dashboard() {
                 style={{ width: "100%", padding: "8px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
               />
             </div>
-
             <div>
               <button
                 type="button"
@@ -731,9 +838,7 @@ function Dashboard() {
               </button>
             </div>
           </div>
-
           <p style={{ color: "#666", fontSize: "14px" }}>{eegRecords.length} record(s) found</p>
-
           <div style={{ overflowX: "auto" }}>
             <table style={{ width: "100%", borderCollapse: "collapse", textAlign: "left" }}>
               <thead>
@@ -795,7 +900,6 @@ function Dashboard() {
                         >
                           Timeline
                         </button>
-
                         {canManageRecords && (
                           <>
                             <button
@@ -815,7 +919,6 @@ function Dashboard() {
                             >
                               {rec.is_archived ? "Archived" : "Archive"}
                             </button>
-
                             <button
                               type="button"
                               onClick={() => handlePermanentDeleteSubject(rec.subject_id)}
@@ -883,7 +986,6 @@ function Dashboard() {
                   Close
                 </button>
               </div>
-
               <div style={{ marginTop: "12px", display: "grid", gap: "8px" }}>
                 {(activeTimeline.timeline || []).map((item) => (
                   <div
