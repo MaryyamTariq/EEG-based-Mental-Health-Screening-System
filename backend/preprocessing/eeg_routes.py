@@ -11,8 +11,9 @@ from sqlalchemy.orm import Session
 from backend.auth.security import get_current_user
 from backend.database import get_db
 from backend.models import AuditLog, EEGRecord, SubjectProfile, User
+from backend.preprocessing.eeg_validator import validate_eeg_file
 
-router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-10)"])
+router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-13)"])
 
 EEG_UPLOAD_DIR = Path("uploads/eeg_anonymized")
 EEG_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -146,7 +147,7 @@ def list_anonymous_subjects(
     return query.order_by(SubjectProfile.created_at.desc()).all()
 
 
-# ==================== US-06 & US-09: EEG Upload + Follow-Up Session Support ====================
+# ==================== US-06, US-09, US-12 & US-13: EEG Upload + Validation ====================
 
 @router.post("/upload", response_model=EEGRecordResponse, status_code=status.HTTP_201_CREATED)
 async def upload_and_anonymize_eeg(
@@ -159,8 +160,9 @@ async def upload_and_anonymize_eeg(
     db: Session = Depends(get_db),
 ):
     """
-    US-06 & US-09: Uploads an EEG file, assigns/reuses an anonymous SUBJ-ID,
-    tracks follow-up session numbers, and saves the anonymized record.
+    US-06, US-09, US-12 & US-13: Uploads an EEG file, validates header integrity,
+    channel count, and flat-line/corrupted signals, assigns/reuses an anonymous SUBJ-ID,
+    and saves the anonymized record.
     """
     original_name = Path(file.filename or "unknown.edf").name
     file_ext = Path(original_name).suffix.lower()
@@ -231,6 +233,16 @@ async def upload_and_anonymize_eeg(
 
     with open(file_path, "wb") as f:
         f.write(contents)
+
+    # US-12 & US-13: Immediate header integrity, channel count & flat-line validation
+    validation = validate_eeg_file(str(file_path))
+    if not validation.get("valid"):
+        if file_path.exists():
+            file_path.unlink()  # Delete invalid/corrupted file immediately
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"EEG Validation Failed: {validation.get('error', 'Invalid file header.')}",
+        )
 
     record = EEGRecord(
         subject_id=clean_subject_id,
