@@ -1,6 +1,6 @@
 # MindPulse — EEG-Based Mental Health Screening System
 
-A secure, modular full-stack web application for the **MindPulse** EEG-based mental health screening platform. Built with a **FastAPI** backend and a **React** frontend, it implements authentication, role-based access control (RBAC), medical license verification with Admin approval/rejection workflows, session inactivity timeout, automated EEG PII anonymization, and extended full-stack / screening / verification modules (**US-07 through US-10**).
+A secure, modular full-stack web application for the **MindPulse** EEG-based mental health screening platform. Built with a **FastAPI** backend and a **React** frontend, it implements authentication, role-based access control (RBAC), medical license verification with Admin approval/rejection workflows, session inactivity timeout, automated EEG PII anonymization, extended screening/verification modules (**US-07 through US-10**), and enhanced EEG upload, clinical validation, batch processing, and asynchronous background processing (**US-11 through US-15**).
 
 ---
 
@@ -8,6 +8,7 @@ A secure, modular full-stack web application for the **MindPulse** EEG-based men
 
 - **Sajid Maqbool Ahmed** — Full-Stack Development (Backend & Frontend — **US-01, US-02, US-04, US-05, US-06**): Authentication, medical license upload & admin verification workflows, RBAC, 15-minute session inactivity timeout, and EEG file upload with PII anonymization (`SUBJ-XXXX`).
 - **Ehtisham Ishaq** — Full-Stack Development, Testing & Verification (**US-07 through US-10** & Environment/Integration Setup): Extended application workflows, end-to-end local full-stack deployment and testing (FastAPI + React/Vite), verification of **US-07 through US-10**, and Git/GitHub version control integration.
+- **Muhammad Waqas** — Full-Stack Development & Signal Pipeline (**US-11 through US-15**): Drag-and-drop EEG upload with real-time progress tracking, clinical header integrity & channel validation, flat-line signal detection, batch multi-file upload with partial-success reporting, and asynchronous background processing with live status polling.
 
 ---
 
@@ -26,20 +27,27 @@ A secure, modular full-stack web application for the **MindPulse** EEG-based men
 - **US-09:** Extended workflow / screening / review capability (implemented & verified locally across FastAPI and React).
 - **US-10:** Extended workflow / final verification & screening capability (implemented & verified locally across FastAPI and React).
 
+### Enhanced EEG Upload, Validation & Async Processing (US-11 – US-15 — Muhammad Waqas)
+- **US-11 (Drag-and-Drop & Progress Bar):** Multi-format EEG drag-and-drop upload interface with client-side format/size validation and live upload progress bar (`0%–100%`).
+- **US-12 (Header Integrity & Channel Validation):** Automated verification of EEG file headers (`.edf`, `.bdf`, `.csv`, `.txt`) and minimum channel count validation before acceptance.
+- **US-13 (Flat-Line Signal Detection):** Automated clinical signal check to detect corrupted or flat-line EEG channels during validation.
+- **US-14 (Batch Multi-File Upload):** Support for uploading multiple EEG files simultaneously (`POST /eeg/upload-batch`) with a file preview queue, independent per-file validation, and a detailed success/failure summary box.
+- **US-15 (Background Async Processing):** Non-blocking file validation and preprocessing using FastAPI `BackgroundTasks`, database lifecycle tracking (`processing_status`: `queued`, `processing`, `completed`, `failed`, and `processing_error`), status lookup endpoint (`GET /eeg/records/{record_id}/status`), and frontend color-coded badges with automatic 3-second polling.
+
 ---
 
 ## Role-Based Dashboards (Frontend)
 
-- **Clinician Dashboard:** Upload medical licenses (US-02) and EEG files (US-06), view personal anonymized EEG records, track license verification via a dynamic status banner (`Pending`, `Approved`, `Rejected`), and interact with extended screening/workflow views (**US-07 – US-10**).
-- **Admin Dashboard:** View all registered users and manage clinician license verification (US-04) with one-click **Approve / Reject** actions, color-coded status badges, and final-state button locking.
-- **Researcher Dashboard:** Read-only access to view anonymized EEG records (`SUBJ-XXXX`) and extended screening/record views.
+- **Clinician Dashboard:** Upload medical licenses (US-02), create anonymous patient profiles (US-07), upload single or batch EEG files via drag-and-drop with live progress (US-06, US-11, US-14), track background processing status badges via auto-polling (US-15), view/filter personal anonymized EEG records (US-08), inspect longitudinal timelines (US-09), archive/delete records (US-10), and track license verification via a dynamic status banner (`Pending`, `Approved`, `Rejected`).
+- **Admin Dashboard:** View all registered users and manage clinician license verification (US-04) with one-click **Approve / Reject** actions, color-coded status badges, and final-state button locking, alongside full visibility into EEG screenings and background job states.
+- **Researcher Dashboard:** Read-only access to view anonymized EEG records (`SUBJ-XXXX`), filter screenings, track background processing statuses, and inspect longitudinal timelines.
 
 ---
 
 ## Tech Stack
 
 ### Backend
-- **Framework:** FastAPI & Uvicorn
+- **Framework:** FastAPI & Uvicorn (with `BackgroundTasks` for async processing)
 - **Database:** SQLAlchemy ORM with SQLite
 - **Validation:** Pydantic (`EmailStr`, schema validation)
 - **Security:** Bcrypt password hashing & JWT Bearer authentication (`OAuth2PasswordRequestForm`)
@@ -48,7 +56,7 @@ A secure, modular full-stack web application for the **MindPulse** EEG-based men
 ### Frontend
 - **Framework:** React (Vite)
 - **Routing:** React Router DOM
-- **HTTP Client:** Axios (with JWT authorization headers)
+- **HTTP Client:** Axios (with JWT authorization headers & `onUploadProgress` tracking)
 
 ---
 
@@ -63,18 +71,18 @@ EEG-based-Mental-Health-Screening-System-/
 │   │   └── security.py         # Hashing, JWT creation/verification, RBAC & timeout
 │   ├── preprocessing/
 │   │   ├── __init__.py
-│   │   ├── eeg_routes.py       # EEG upload & PII anonymization (SUBJ-XXXX)
-│   │   └── eeg_validator.py
+│   │   ├── eeg_routes.py       # Single/Batch EEG upload, PII anonymization, US-15 async queue & status
+│   │   └── eeg_validator.py    # Header integrity, channel count & flat-line validation (US-12, US-13)
 │   ├── __init__.py
 │   ├── database.py             # SQLAlchemy engine & session setup
-│   ├── models.py               # User, EEGRecord, and AuditLog tables
-│   └── main.py                 # FastAPI app entry point (plus US-07 – US-10 routes/modules)
+│   ├── models.py               # User, SubjectProfile, EEGRecord (with processing_status), and AuditLog tables
+│   └── main.py                 # FastAPI app entry point (plus US-07 – US-15 routes/modules)
 ├── frontend/
 │   ├── src/
 │   │   ├── pages/
 │   │   │   ├── Login.jsx
 │   │   │   ├── Register.jsx
-│   │   │   └── Dashboard.jsx   # Role-based Clinician, Admin & Researcher dashboards
+│   │   │   └── Dashboard.jsx   # Role-based dashboards, drag-and-drop batch upload & US-15 status polling
 │   │   ├── api.js              # Axios instance with JWT interceptor
 │   │   └── App.jsx             # App routes
 │   └── package.json
