@@ -26,6 +26,8 @@ app.add_middleware(
 # Register Routers
 app.include_router(auth_router)
 app.include_router(eeg_router)
+from backend.preprocessing.signal_routes import router as signal_router
+app.include_router(signal_router)
 
 
 @app.get("/", tags=["Health Check"])

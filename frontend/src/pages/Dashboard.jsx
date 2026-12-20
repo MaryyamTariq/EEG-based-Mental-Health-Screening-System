@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import SignalPreprocessingPanel from "../components/SignalPreprocessingPanel";
 import API from "../api";
 
 function Dashboard() {
@@ -23,6 +24,7 @@ function Dashboard() {
   const [riskLevel, setRiskLevel] = useState("Pending");
   const [eegNotes, setEegNotes] = useState("");
   const [eegRecords, setEegRecords] = useState([]);
+  const [selectedRecordId, setSelectedRecordId] = useState(null);
 
   // US-08: Search & Filter state
   const [filterSubjectId, setFilterSubjectId] = useState("");
@@ -445,14 +447,14 @@ function Dashboard() {
   };
 
   if (loading) {
-    return (
-      <div className="auth-container">
-        <div className="auth-card">
-          <p>Loading MindPulse Dashboard...</p>
-        </div>
+  return (
+    <div className="auth-container">
+      <div className="auth-card">
+        <p>Loading MindPulse Dashboard...</p>
       </div>
-    );
-  }
+    </div>
+  );
+}
 
   const role = user?.role?.toLowerCase();
   const doctorStatus = user?.verification_status || "Pending";
@@ -1298,6 +1300,56 @@ function Dashboard() {
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+      {/* US-16 to US-20: Signal Preprocessing & Noise Filtering Panel */}
+      {(role === "clinician" || role === "researcher" || role === "admin") && (
+        <div
+          style={{
+            background: "#fff",
+            borderRadius: "12px",
+            padding: "20px",
+            boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
+            marginBottom: "20px",
+          }}
+        >
+          <div style={{ marginBottom: "12px" }}>
+            <label
+              style={{
+                fontSize: "14px",
+                fontWeight: "600",
+                marginRight: "10px",
+                color: "#0f172a",
+              }}
+            >
+              Select EEG Record for Preprocessing:
+            </label>
+            <select
+              value={selectedRecordId || ""}
+              onChange={(e) =>
+                setSelectedRecordId(e.target.value ? Number(e.target.value) : null)
+              }
+              style={{
+                padding: "8px 12px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                minWidth: "260px",
+              }}
+            >
+              <option value="">-- Select an uploaded EEG Record --</option>
+              {eegRecords.map((rec) => (
+                <option key={rec.id} value={rec.id}>
+                  ID #{rec.id} — {rec.subject_code || rec.subject_id} (
+                  {rec.original_filename || rec.sanitized_filename})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <SignalPreprocessingPanel
+            recordId={selectedRecordId}
+            token={localStorage.getItem("mindpulse_token")}
+          />
         </div>
       )}
     </div>

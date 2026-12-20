@@ -8,6 +8,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPExcepti
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from backend.preprocessing.signal_pipeline import preprocess_eeg_file
 from backend.auth.security import get_current_user
 from backend.database import SessionLocal, get_db
 from backend.models import AuditLog, EEGRecord, SubjectProfile, User
@@ -147,7 +148,8 @@ def run_eeg_preprocessing_job(record_id: int, file_path_str: str) -> None:
             record.processing_error = validation.get("error", "Invalid EEG file header or signal.")
             db.commit()
             return
-
+        output_stem = Path(record.sanitized_filename).stem
+        preprocess_eeg_file(file_path_str, output_stem)
         record.processing_status = "completed"
         record.processing_error = None
         db.commit()
