@@ -14,7 +14,7 @@ function Dashboard() {
   const [subjectsList, setSubjectsList] = useState([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState("");
 
-  // US-06, US-09, US-11 & US-14: EEG Batch/Single Upload + Drag & Drop + Live Progress Bar
+  // US-06, US-09, US-11, US-14 & US-15: EEG Batch/Single Upload + Drag & Drop + Live Progress Bar
   const [eegFiles, setEegFiles] = useState([]);
   const [batchSummary, setBatchSummary] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -135,6 +135,23 @@ function Dashboard() {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterSubjectId, filterRiskLevel, filterStartDate, filterEndDate]);
+
+  // US-15: Auto-polling while any record is queued or processing
+  useEffect(() => {
+    if (!user) return;
+    const hasPendingJobs = eegRecords.some((rec) => {
+      const status = (rec.processing_status || "").toLowerCase();
+      return status === "queued" || status === "processing";
+    });
+    if (!hasPendingJobs) return;
+
+    const interval = setInterval(() => {
+      fetchFilteredRecords().catch(() => {});
+    }, 3000);
+
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eegRecords, user]);
 
   const handleResetFilters = async () => {
     setFilterSubjectId("");
@@ -260,7 +277,7 @@ function Dashboard() {
     addEegFiles(e.dataTransfer?.files);
   };
 
-  // US-06, US-09, US-11 & US-14: Single or Batch EEG Upload with Live Progress Bar
+  // US-06, US-09, US-11, US-14 & US-15: Single or Batch Async EEG Upload
   const handleEegUpload = async (e) => {
     e.preventDefault();
     setMessage("");
@@ -304,9 +321,9 @@ function Dashboard() {
 
       const { succeeded_count = 0, failed_count = 0, total_files = 0 } = res.data || {};
       if (succeeded_count > 0 && failed_count === 0) {
-        setMessage(`Batch upload complete: ${succeeded_count}/${total_files} EEG file(s) uploaded successfully.`);
+        setMessage(`Upload complete: ${succeeded_count}/${total_files} EEG file(s) queued for background processing.`);
       } else if (succeeded_count > 0 && failed_count > 0) {
-        setMessage(`Partial success: ${succeeded_count} uploaded, ${failed_count} failed. See summary below.`);
+        setMessage(`Partial queue: ${succeeded_count} queued, ${failed_count} failed. See summary below.`);
       } else {
         setError(`Batch upload failed: ${failed_count}/${total_files} file(s) rejected. See summary below.`);
       }
@@ -415,14 +432,14 @@ function Dashboard() {
 
   const getStatusBadgeStyle = (status) => {
     const normalized = (status || "Pending").toLowerCase();
-    if (normalized === "approved" || normalized === "low") {
+    if (normalized === "approved" || normalized === "low" || normalized === "completed") {
       return { background: "#dcfce7", color: "#166534", border: "1px solid #86efac" };
     }
-    if (normalized === "rejected" || normalized === "high") {
+    if (normalized === "rejected" || normalized === "high" || normalized === "failed") {
       return { background: "#fee2e2", color: "#991b1b", border: "1px solid #fca5a5" };
     }
-    if (normalized === "moderate") {
-      return { background: "#ffedd5", color: "#9a3412", border: "1px solid #fdba74" };
+    if (normalized === "moderate" || normalized === "processing") {
+      return { background: "#e0f2fe", color: "#075985", border: "1px solid #7dd3fc" };
     }
     return { background: "#fef9c3", color: "#854d0e", border: "1px solid #fde047" };
   };
@@ -440,6 +457,10 @@ function Dashboard() {
   const role = user?.role?.toLowerCase();
   const doctorStatus = user?.verification_status || "Pending";
   const canManageRecords = role === "clinician" || role === "admin";
+  const isPolling = eegRecords.some((rec) => {
+    const status = (rec.processing_status || "").toLowerCase();
+    return status === "queued" || status === "processing";
+  });
 
   return (
     <div style={{ maxWidth: "1150px", margin: "24px auto", padding: "0 16px" }}>
@@ -545,7 +566,7 @@ function Dashboard() {
         </div>
       )}
 
-      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09/US-11/US-14 EEG Upload */}
+      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09/US-11/US-14/US-15 EEG Upload */}
       {role === "clinician" && (
         <div
           style={{
@@ -638,7 +659,7 @@ function Dashboard() {
             </button>
           </form>
 
-          {/* US-06, US-09, US-11 & US-14: EEG Batch Upload with Drag & Drop + Progress Bar */}
+          {/* US-06, US-09, US-11, US-14 & US-15: EEG Batch Upload */}
           <form
             onSubmit={handleEegUpload}
             style={{
@@ -648,9 +669,9 @@ function Dashboard() {
               boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
             }}
           >
-            <h3 style={{ marginTop: 0 }}>EEG Batch Upload & Follow-Up (US-11, US-14)</h3>
+            <h3 style={{ marginTop: 0 }}>EEG Batch Upload (US-11, US-14, US-15)</h3>
             <p style={{ color: "#666", fontSize: "14px" }}>
-              Drag & drop one or multiple .edf/.bdf files to upload in a batch.
+              Drag & drop one or multiple .edf/.bdf files. Validation runs asynchronously in the background.
             </p>
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
               Subject ID (Optional — leave blank for auto SUBJ-ID)
@@ -838,7 +859,7 @@ function Dashboard() {
                 }}
               >
                 <div style={{ fontWeight: "600", marginBottom: "4px", color: "#0f172a" }}>
-                  Batch Summary: {batchSummary.succeeded_count} succeeded, {batchSummary.failed_count} failed
+                  Batch Summary: {batchSummary.succeeded_count} queued, {batchSummary.failed_count} failed
                 </div>
                 {batchSummary.failed_files?.length > 0 && (
                   <ul style={{ margin: "6px 0 0", paddingLeft: "16px", color: "#991b1b" }}>
@@ -855,7 +876,7 @@ function Dashboard() {
         </div>
       )}
 
-      {/* US-08 & US-09 & US-10: Search, Filter, Records Table, Timeline & Retention Controls */}
+      {/* US-08, US-09, US-10 & US-15: Search, Filter, Records Table, Timeline & Processing Status */}
       {(role === "clinician" || role === "researcher" || role === "admin") && (
         <div
           style={{
@@ -866,7 +887,15 @@ function Dashboard() {
             marginBottom: "20px",
           }}
         >
-          <h3 style={{ marginTop: 0 }}>Anonymized EEG Screenings (US-08, US-09, US-10)</h3>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+            <h3 style={{ marginTop: 0 }}>Anonymized EEG Screenings (US-08, US-09, US-10, US-15)</h3>
+            {isPolling && (
+              <span style={{ fontSize: "12px", fontWeight: "600", color: "#0369a1" }}>
+                Auto-refreshing background jobs...
+              </span>
+            )}
+          </div>
+
           {/* US-08: Search & Filter Controls */}
           <div
             style={{
@@ -953,6 +982,7 @@ function Dashboard() {
                   <th style={{ padding: "10px" }}>Subject ID</th>
                   <th style={{ padding: "10px" }}>Session</th>
                   <th style={{ padding: "10px" }}>Risk Level</th>
+                  <th style={{ padding: "10px" }}>Processing (US-15)</th>
                   <th style={{ padding: "10px" }}>Sanitized File</th>
                   <th style={{ padding: "10px" }}>Status</th>
                   <th style={{ padding: "10px" }}>Actions</th>
@@ -961,7 +991,7 @@ function Dashboard() {
               <tbody>
                 {eegRecords.length === 0 ? (
                   <tr>
-                    <td colSpan="6" style={{ padding: "12px", color: "#777" }}>
+                    <td colSpan="7" style={{ padding: "12px", color: "#777" }}>
                       No matching EEG records found.
                     </td>
                   </tr>
@@ -983,6 +1013,27 @@ function Dashboard() {
                         >
                           {rec.risk_level || "Pending"}
                         </span>
+                      </td>
+                      <td style={{ padding: "10px" }}>
+                        <span
+                          title={rec.processing_error || ""}
+                          style={{
+                            ...getStatusBadgeStyle(rec.processing_status || "queued"),
+                            padding: "4px 10px",
+                            borderRadius: "999px",
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            display: "inline-block",
+                            textTransform: "capitalize",
+                          }}
+                        >
+                          {rec.processing_status || "queued"}
+                        </span>
+                        {rec.processing_error && (
+                          <div style={{ fontSize: "11px", color: "#991b1b", marginTop: "4px" }}>
+                            {rec.processing_error}
+                          </div>
+                        )}
                       </td>
                       <td style={{ padding: "10px" }}>
                         {rec.sanitized_filename || rec.filename || "N/A"}
@@ -1116,10 +1167,18 @@ function Dashboard() {
                           Notes: {item.notes}
                         </div>
                       )}
+                      {item.processing_error && (
+                        <div style={{ fontSize: "12px", color: "#991b1b", marginTop: "2px" }}>
+                          Error: {item.processing_error}
+                        </div>
+                      )}
                     </div>
                     <div style={{ fontSize: "12px", color: "#475569", textAlign: "right" }}>
                       <div>
-                        Risk: <strong>{item.risk_level}</strong>
+                        Risk: <strong>{item.risk_level}</strong> | Processing:{" "}
+                        <strong style={{ textTransform: "capitalize" }}>
+                          {item.processing_status || "queued"}
+                        </strong>
                       </div>
                       <div>{new Date(item.created_at).toLocaleString()}</div>
                     </div>

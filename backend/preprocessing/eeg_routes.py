@@ -4,16 +4,16 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from backend.auth.security import get_current_user
-from backend.database import get_db
+from backend.database import SessionLocal, get_db
 from backend.models import AuditLog, EEGRecord, SubjectProfile, User
 from backend.preprocessing.eeg_validator import validate_eeg_file
 
-router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-14)"])
+router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-15)"])
 
 EEG_UPLOAD_DIR = Path("uploads/eeg_anonymized")
 EEG_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -53,9 +53,21 @@ class EEGRecordResponse(BaseModel):
     sanitized_filename: str
     file_size_bytes: int
     anonymization_status: str
+    processing_status: str
+    processing_error: Optional[str] = None
     notes: Optional[str] = None
     is_archived: bool
     created_at: datetime
+
+
+class EEGProcessingStatusResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    subject_id: str
+    sanitized_filename: str
+    processing_status: str
+    processing_error: Optional[str] = None
 
 
 class SubjectTimelineResponse(BaseModel):
@@ -111,7 +123,46 @@ def _ensure_not_archived_or_admin(current_user: User, is_archived: bool) -> None
         )
 
 
-async def _process_single_eeg_upload(
+def run_eeg_preprocessing_job(record_id: int, file_path_str: str) -> None:
+    """
+    US-15: Background task that validates EEG header integrity, channel count,
+    and flat-line signals asynchronously without blocking the HTTP upload response.
+    """
+    db = SessionLocal()
+    try:
+        record = db.query(EEGRecord).filter(EEGRecord.id == record_id).first()
+        if not record:
+            return
+
+        record.processing_status = "processing"
+        record.processing_error = None
+        db.commit()
+
+        validation = validate_eeg_file(file_path_str)
+        if not validation.get("valid"):
+            file_path = Path(file_path_str)
+            if file_path.exists():
+                file_path.unlink()
+            record.processing_status = "failed"
+            record.processing_error = validation.get("error", "Invalid EEG file header or signal.")
+            db.commit()
+            return
+
+        record.processing_status = "completed"
+        record.processing_error = None
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        record = db.query(EEGRecord).filter(EEGRecord.id == record_id).first()
+        if record:
+            record.processing_status = "failed"
+            record.processing_error = str(exc)
+            db.commit()
+    finally:
+        db.close()
+
+
+async def _queue_single_eeg_upload(
     file: UploadFile,
     subject_id: Optional[str],
     risk_level: str,
@@ -119,8 +170,9 @@ async def _process_single_eeg_upload(
     notes: Optional[str],
     current_user: User,
     db: Session,
+    background_tasks: BackgroundTasks,
 ) -> EEGRecord:
-    """Shared helper for single (US-06/US-12/US-13) and batch (US-14) EEG uploads."""
+    """Saves the EEG file, creates a queued record, and dispatches US-15 background processing."""
     original_name = Path(file.filename or "unknown.edf").name
     file_ext = Path(original_name).suffix.lower()
 
@@ -191,17 +243,6 @@ async def _process_single_eeg_upload(
     with open(file_path, "wb") as f:
         f.write(contents)
 
-    # US-12 & US-13: Immediate header integrity, channel count & flat-line validation
-    validation = validate_eeg_file(str(file_path))
-    if not validation.get("valid"):
-        if file_path.exists():
-            file_path.unlink()
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"EEG Validation Failed: {validation.get('error', 'Invalid file header.')}",
-        )
-
     record = EEGRecord(
         subject_id=clean_subject_id,
         subject_profile_id=profile.id,
@@ -212,6 +253,8 @@ async def _process_single_eeg_upload(
         sanitized_filename=sanitized_filename,
         file_size_bytes=len(contents),
         anonymization_status="anonymized",
+        processing_status="queued",
+        processing_error=None,
         notes=notes,
         is_archived=False,
         uploaded_by=current_user.id,
@@ -220,11 +263,14 @@ async def _process_single_eeg_upload(
     db.commit()
     db.refresh(record)
 
+    # US-15: Run validation/preprocessing in background
+    background_tasks.add_task(run_eeg_preprocessing_job, record.id, str(file_path))
+
     log_action(
         db,
         current_user.email,
-        "EEG_UPLOADED_ANONYMIZED",
-        f"Assigned {clean_subject_id} session #{session_number} (saved as {sanitized_filename})",
+        "EEG_UPLOADED_QUEUED",
+        f"Queued {clean_subject_id} session #{session_number} (saved as {sanitized_filename})",
     )
     return record
 
@@ -278,10 +324,11 @@ def list_anonymous_subjects(
     return query.order_by(SubjectProfile.created_at.desc()).all()
 
 
-# ==================== US-06, US-09, US-12 & US-13: Single EEG Upload ====================
+# ==================== US-06, US-09, US-12, US-13 & US-15: Single Async Upload ====================
 
 @router.post("/upload", response_model=EEGRecordResponse, status_code=status.HTTP_201_CREATED)
 async def upload_and_anonymize_eeg(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     subject_id: Optional[str] = Form(None),
     risk_level: str = Form("Pending"),
@@ -290,8 +337,8 @@ async def upload_and_anonymize_eeg(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    """Single EEG file upload with header integrity and flat-line validation."""
-    return await _process_single_eeg_upload(
+    """Single EEG file upload queued for background validation/preprocessing (US-15)."""
+    return await _queue_single_eeg_upload(
         file=file,
         subject_id=subject_id,
         risk_level=risk_level,
@@ -299,13 +346,15 @@ async def upload_and_anonymize_eeg(
         notes=notes,
         current_user=current_user,
         db=db,
+        background_tasks=background_tasks,
     )
 
 
-# ==================== US-14: Batch Multi-File EEG Upload ====================
+# ==================== US-14 & US-15: Batch Async EEG Upload ====================
 
 @router.post("/upload-batch", response_model=BatchUploadResponse, status_code=status.HTTP_201_CREATED)
 async def upload_eeg_batch(
+    background_tasks: BackgroundTasks,
     files: list[UploadFile] = File(...),
     subject_id: Optional[str] = Form(None),
     risk_level: str = Form("Pending"),
@@ -314,8 +363,8 @@ async def upload_eeg_batch(
     db: Session = Depends(get_db),
 ):
     """
-    US-14: Batch multi-file EEG upload.
-    Validates each file independently so corrupted files are rejected without crashing valid ones.
+    US-14 & US-15: Batch multi-file EEG upload.
+    Saves valid files immediately with status 'queued' and validates them in the background.
     """
     if not files:
         raise HTTPException(
@@ -329,7 +378,7 @@ async def upload_eeg_batch(
     for f in files:
         fname = Path(f.filename or "unknown.edf").name
         try:
-            rec = await _process_single_eeg_upload(
+            rec = await _queue_single_eeg_upload(
                 file=f,
                 subject_id=subject_id,
                 risk_level=risk_level,
@@ -337,6 +386,7 @@ async def upload_eeg_batch(
                 notes=notes,
                 current_user=current_user,
                 db=db,
+                background_tasks=background_tasks,
             )
             uploaded_records.append(rec)
         except HTTPException as exc:
@@ -348,8 +398,8 @@ async def upload_eeg_batch(
     log_action(
         db,
         current_user.email,
-        "EEG_BATCH_UPLOADED",
-        f"Batch complete: {len(uploaded_records)} succeeded, {len(failed_files)} failed out of {len(files)}",
+        "EEG_BATCH_QUEUED",
+        f"Batch queued: {len(uploaded_records)} queued, {len(failed_files)} failed out of {len(files)}",
     )
 
     return BatchUploadResponse(
@@ -359,6 +409,31 @@ async def upload_eeg_batch(
         uploaded_records=uploaded_records,
         failed_files=failed_files,
     )
+
+
+# ==================== US-15: Single Record Processing Status ====================
+
+@router.get("/records/{record_id}/status", response_model=EEGProcessingStatusResponse)
+def get_eeg_processing_status(
+    record_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """US-15: Returns the background processing status for a specific EEG record."""
+    record = db.query(EEGRecord).filter(EEGRecord.id == record_id).first()
+    if not record:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"EEG record '{record_id}' not found.",
+        )
+
+    if current_user.role != "admin" and record.uploaded_by != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view this EEG record status.",
+        )
+
+    return record
 
 
 # ==================== US-08: Search & Filter Screenings ====================

@@ -70,6 +70,10 @@ class EEGRecord(Base):
     anonymization_status = Column(String(30), default="anonymized")
     notes = Column(Text, nullable=True)
 
+    # US-15: Background async processing status
+    processing_status = Column(String(30), default="queued", index=True, nullable=False)  # queued, processing, completed, failed
+    processing_error = Column(Text, nullable=True)
+
     # US-10: Record archiving flag
     is_archived = Column(Boolean, default=False, index=True, nullable=False)
     archived_at = Column(DateTime(timezone=True), nullable=True)
