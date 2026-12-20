@@ -14,8 +14,9 @@ function Dashboard() {
   const [subjectsList, setSubjectsList] = useState([]);
   const [selectedSubjectId, setSelectedSubjectId] = useState("");
 
-  // US-06, US-09 & US-11: EEG Upload + Drag & Drop + Live Progress Bar
-  const [eegFile, setEegFile] = useState(null);
+  // US-06, US-09, US-11 & US-14: EEG Batch/Single Upload + Drag & Drop + Live Progress Bar
+  const [eegFiles, setEegFiles] = useState([]);
+  const [batchSummary, setBatchSummary] = useState(null);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
@@ -199,25 +200,45 @@ function Dashboard() {
     }
   };
 
-  // US-11: Validate selected or dropped EEG file
-  const validateAndSetEegFile = (file) => {
-    if (!file) return;
+  // US-11 & US-14: Add multiple EEG files with format/size check
+  const addEegFiles = (fileList) => {
+    if (!fileList || fileList.length === 0) return;
     setError("");
     setMessage("");
-    const lowerName = file.name.toLowerCase();
-    const isValidExt = ALLOWED_EEG_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
-    if (!isValidExt) {
-      setError("Invalid file format. Please upload a .edf, .bdf, .csv, or .txt EEG file.");
-      setEegFile(null);
-      return;
+    setBatchSummary(null);
+
+    const incoming = Array.from(fileList);
+    const valid = [];
+    const rejectedNames = [];
+
+    incoming.forEach((file) => {
+      const lowerName = file.name.toLowerCase();
+      const isValidExt = ALLOWED_EEG_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
+      if (!isValidExt) {
+        rejectedNames.push(`${file.name} (invalid format)`);
+      } else if (file.size > 50 * 1024 * 1024) {
+        rejectedNames.push(`${file.name} (exceeds 50 MB)`);
+      } else {
+        valid.push(file);
+      }
+    });
+
+    if (rejectedNames.length > 0) {
+      setError(`Skipped file(s): ${rejectedNames.join(", ")}`);
     }
-    if (file.size > 50 * 1024 * 1024) {
-      setError("File exceeds the 50 MB maximum size limit.");
-      setEegFile(null);
-      return;
+
+    if (valid.length > 0) {
+      setEegFiles((prev) => {
+        const existingKeys = new Set(prev.map((f) => `${f.name}-${f.size}`));
+        const deduped = valid.filter((f) => !existingKeys.has(`${f.name}-${f.size}`));
+        return [...prev, ...deduped];
+      });
+      setUploadProgress(0);
     }
-    setEegFile(file);
-    setUploadProgress(0);
+  };
+
+  const removeEegFile = (indexToRemove) => {
+    setEegFiles((prev) => prev.filter((_, idx) => idx !== indexToRemove));
   };
 
   const handleDragOver = (e) => {
@@ -236,21 +257,23 @@ function Dashboard() {
     e.preventDefault();
     e.stopPropagation();
     setIsDragging(false);
-    const droppedFile = e.dataTransfer?.files?.[0];
-    validateAndSetEegFile(droppedFile);
+    addEegFiles(e.dataTransfer?.files);
   };
 
-  // US-06, US-09 & US-11: EEG Upload with Live Progress Bar
+  // US-06, US-09, US-11 & US-14: Single or Batch EEG Upload with Live Progress Bar
   const handleEegUpload = async (e) => {
     e.preventDefault();
     setMessage("");
     setError("");
-    if (!eegFile) {
-      setError("Please drag & drop or select an EEG file first.");
+    setBatchSummary(null);
+
+    if (eegFiles.length === 0) {
+      setError("Please drag & drop or select at least one EEG file first.");
       return;
     }
+
     const formData = new FormData();
-    formData.append("file", eegFile);
+    eegFiles.forEach((f) => formData.append("files", f));
     if (selectedSubjectId.trim()) {
       formData.append("subject_id", selectedSubjectId.trim().toUpperCase());
     }
@@ -265,7 +288,7 @@ function Dashboard() {
     setUploadProgress(0);
 
     try {
-      const res = await API.post("/eeg/upload", formData, {
+      const res = await API.post("/eeg/upload-batch", formData, {
         headers: { "Content-Type": "multipart/form-data" },
         onUploadProgress: (progressEvent) => {
           if (progressEvent.total) {
@@ -276,20 +299,30 @@ function Dashboard() {
           }
         },
       });
-      const assignedId = res.data?.subject_id || "SUBJ";
-      const sessNo = res.data?.session_number || 1;
       setUploadProgress(100);
-      setMessage(`EEG uploaded successfully for ${assignedId} (Session #${sessNo}).`);
-      setEegFile(null);
+      setBatchSummary(res.data);
+
+      const { succeeded_count = 0, failed_count = 0, total_files = 0 } = res.data || {};
+      if (succeeded_count > 0 && failed_count === 0) {
+        setMessage(`Batch upload complete: ${succeeded_count}/${total_files} EEG file(s) uploaded successfully.`);
+      } else if (succeeded_count > 0 && failed_count > 0) {
+        setMessage(`Partial success: ${succeeded_count} uploaded, ${failed_count} failed. See summary below.`);
+      } else {
+        setError(`Batch upload failed: ${failed_count}/${total_files} file(s) rejected. See summary below.`);
+      }
+
+      setEegFiles([]);
       setEegNotes("");
       e.target.reset();
       await Promise.all([fetchFilteredRecords(), fetchSubjects()]);
-      if (activeTimeline?.subject?.subject_code === assignedId) {
-        await handleViewTimeline(assignedId);
+
+      const activeCode = activeTimeline?.subject?.subject_code;
+      if (activeCode && res.data?.uploaded_records?.some((r) => r.subject_id === activeCode)) {
+        await handleViewTimeline(activeCode);
       }
     } catch (err) {
       setUploadProgress(0);
-      setError(formatError(err, "EEG upload failed. Please try again."));
+      setError(formatError(err, "Batch EEG upload failed. Please try again."));
     } finally {
       setIsUploading(false);
     }
@@ -512,7 +545,7 @@ function Dashboard() {
         </div>
       )}
 
-      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09/US-11 EEG Upload */}
+      {/* CLINICIAN: US-02 License, US-07 Anonymous Profile & US-06/US-09/US-11/US-14 EEG Upload */}
       {role === "clinician" && (
         <div
           style={{
@@ -605,7 +638,7 @@ function Dashboard() {
             </button>
           </form>
 
-          {/* US-06, US-09 & US-11: EEG Drag-and-Drop Upload with Live Progress Bar */}
+          {/* US-06, US-09, US-11 & US-14: EEG Batch Upload with Drag & Drop + Progress Bar */}
           <form
             onSubmit={handleEegUpload}
             style={{
@@ -615,12 +648,12 @@ function Dashboard() {
               boxShadow: "0 2px 10px rgba(0,0,0,0.06)",
             }}
           >
-            <h3 style={{ marginTop: 0 }}>EEG Upload & Follow-Up (US-06, US-09, US-11)</h3>
+            <h3 style={{ marginTop: 0 }}>EEG Batch Upload & Follow-Up (US-11, US-14)</h3>
             <p style={{ color: "#666", fontSize: "14px" }}>
-              Drag & drop .edf/.bdf files or select an existing SUBJ-ID for follow-up.
+              Drag & drop one or multiple .edf/.bdf files to upload in a batch.
             </p>
             <label style={{ display: "block", fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>
-              Subject ID (Optional for Follow-Up)
+              Subject ID (Optional — leave blank for auto SUBJ-ID)
             </label>
             <input
               type="text"
@@ -655,13 +688,13 @@ function Dashboard() {
             </label>
             <input
               type="text"
-              placeholder="e.g., Week 2 follow-up recording"
+              placeholder="e.g., Batch screening upload"
               value={eegNotes}
               onChange={(e) => setEegNotes(e.target.value)}
               style={{ width: "100%", padding: "8px", marginBottom: "12px", borderRadius: "6px", border: "1px solid #cbd5e1", boxSizing: "border-box" }}
             />
 
-            {/* US-11: Drag & Drop Area */}
+            {/* US-11 & US-14: Multi-File Drag & Drop Area */}
             <label
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
@@ -680,24 +713,69 @@ function Dashboard() {
             >
               <input
                 type="file"
+                multiple
                 accept=".edf,.bdf,.csv,.txt"
-                onChange={(e) => validateAndSetEegFile(e.target.files[0])}
+                onChange={(e) => addEegFiles(e.target.files)}
                 style={{ display: "none" }}
               />
-              {eegFile ? (
-                <div style={{ fontSize: "13px", color: "#0f172a" }}>
-                  <strong>{eegFile.name}</strong>
-                  <div style={{ color: "#475569", marginTop: "4px" }}>
-                    {(eegFile.size / (1024 * 1024)).toFixed(2)} MB — Ready to upload
-                  </div>
+              <div style={{ fontSize: "13px", color: "#475569" }}>
+                <strong>Drag & drop EEG file(s) here</strong>
+                <div style={{ marginTop: "4px" }}>
+                  or click to browse multiple (.edf, .bdf, .csv, .txt)
                 </div>
-              ) : (
-                <div style={{ fontSize: "13px", color: "#475569" }}>
-                  <strong>Drag & drop your EEG file here</strong>
-                  <div style={{ marginTop: "4px" }}>or click to browse (.edf, .bdf, .csv, .txt)</div>
-                </div>
-              )}
+              </div>
             </label>
+
+            {/* US-14: Selected Files Preview List */}
+            {eegFiles.length > 0 && (
+              <div
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #e2e8f0",
+                  borderRadius: "8px",
+                  padding: "8px 10px",
+                  marginBottom: "12px",
+                  maxHeight: "140px",
+                  overflowY: "auto",
+                }}
+              >
+                <div style={{ fontSize: "12px", fontWeight: "600", marginBottom: "6px", color: "#334155" }}>
+                  {eegFiles.length} file(s) selected:
+                </div>
+                {eegFiles.map((file, idx) => (
+                  <div
+                    key={`${file.name}-${idx}`}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: "12px",
+                      padding: "4px 0",
+                      borderBottom: idx < eegFiles.length - 1 ? "1px solid #e2e8f0" : "none",
+                    }}
+                  >
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: "75%" }}>
+                      {file.name} ({(file.size / (1024 * 1024)).toFixed(2)} MB)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeEegFile(idx)}
+                      style={{
+                        background: "transparent",
+                        border: "none",
+                        color: "#dc2626",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                        fontSize: "14px",
+                      }}
+                      title="Remove file"
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* US-11: Live Upload Progress Bar */}
             {(isUploading || uploadProgress > 0) && (
@@ -712,7 +790,7 @@ function Dashboard() {
                     color: "#0369a1",
                   }}
                 >
-                  <span>{isUploading ? "Uploading..." : "Upload Complete"}</span>
+                  <span>{isUploading ? "Uploading Batch..." : "Upload Complete"}</span>
                   <span>{uploadProgress}%</span>
                 </div>
                 <div
@@ -742,8 +820,37 @@ function Dashboard() {
               disabled={isUploading}
               style={{ width: "100%", opacity: isUploading ? 0.7 : 1 }}
             >
-              {isUploading ? `Uploading (${uploadProgress}%)...` : "Upload EEG File"}
+              {isUploading
+                ? `Uploading (${uploadProgress}%)...`
+                : `Upload ${eegFiles.length > 1 ? `${eegFiles.length} EEG Files` : "EEG File"}`}
             </button>
+
+            {/* US-14: Batch Results Summary Box */}
+            {batchSummary && (
+              <div
+                style={{
+                  marginTop: "12px",
+                  padding: "10px 12px",
+                  borderRadius: "8px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "12px",
+                }}
+              >
+                <div style={{ fontWeight: "600", marginBottom: "4px", color: "#0f172a" }}>
+                  Batch Summary: {batchSummary.succeeded_count} succeeded, {batchSummary.failed_count} failed
+                </div>
+                {batchSummary.failed_files?.length > 0 && (
+                  <ul style={{ margin: "6px 0 0", paddingLeft: "16px", color: "#991b1b" }}>
+                    {batchSummary.failed_files.map((item, idx) => (
+                      <li key={idx}>
+                        <strong>{item.filename}:</strong> {item.error}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
           </form>
         </div>
       )}

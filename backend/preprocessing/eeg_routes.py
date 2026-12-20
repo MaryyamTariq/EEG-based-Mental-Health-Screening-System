@@ -13,7 +13,7 @@ from backend.database import get_db
 from backend.models import AuditLog, EEGRecord, SubjectProfile, User
 from backend.preprocessing.eeg_validator import validate_eeg_file
 
-router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-13)"])
+router = APIRouter(prefix="/eeg", tags=["EEG Upload, Privacy & Screening (US-06 to US-14)"])
 
 EEG_UPLOAD_DIR = Path("uploads/eeg_anonymized")
 EEG_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
@@ -64,6 +64,19 @@ class SubjectTimelineResponse(BaseModel):
     timeline: list[EEGRecordResponse]
 
 
+class BatchFailedFile(BaseModel):
+    filename: str
+    error: str
+
+
+class BatchUploadResponse(BaseModel):
+    total_files: int
+    succeeded_count: int
+    failed_count: int
+    uploaded_records: list[EEGRecordResponse]
+    failed_files: list[BatchFailedFile]
+
+
 class ActionMessageResponse(BaseModel):
     message: str
 
@@ -98,72 +111,16 @@ def _ensure_not_archived_or_admin(current_user: User, is_archived: bool) -> None
         )
 
 
-# ==================== US-07: Anonymous Patient Profile ====================
-
-@router.post("/subjects", response_model=SubjectProfileResponse, status_code=status.HTTP_201_CREATED)
-def create_anonymous_subject_profile(
-    payload: SubjectProfileCreate,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    US-07: Creates an anonymous patient profile (age group, biological sex, optional baseline PHQ-9)
-    linked to a newly generated anonymous SUBJ-ID without storing PII.
-    """
-    subject_code = generate_unique_subject_id(db)
-    profile = SubjectProfile(
-        subject_code=subject_code,
-        age_group=payload.age_group.strip(),
-        biological_sex=payload.biological_sex.strip(),
-        baseline_phq9=payload.baseline_phq9,
-        is_archived=False,
-        created_by=current_user.id,
-    )
-    db.add(profile)
-    db.commit()
-    db.refresh(profile)
-
-    log_action(
-        db,
-        current_user.email,
-        "ANONYMOUS_SUBJECT_CREATED",
-        f"Created profile {subject_code} (age_group={profile.age_group}, sex={profile.biological_sex})",
-    )
-    return profile
-
-
-@router.get("/subjects", response_model=list[SubjectProfileResponse])
-def list_anonymous_subjects(
-    include_archived: bool = Query(default=False),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """Lists anonymous subject profiles (Admin sees all; others see their own)."""
-    query = db.query(SubjectProfile)
-    if current_user.role != "admin":
-        query = query.filter(SubjectProfile.created_by == current_user.id)
-    if not include_archived or current_user.role != "admin":
-        query = query.filter(SubjectProfile.is_archived.is_(False))
-    return query.order_by(SubjectProfile.created_at.desc()).all()
-
-
-# ==================== US-06, US-09, US-12 & US-13: EEG Upload + Validation ====================
-
-@router.post("/upload", response_model=EEGRecordResponse, status_code=status.HTTP_201_CREATED)
-async def upload_and_anonymize_eeg(
-    file: UploadFile = File(...),
-    subject_id: Optional[str] = Form(None),
-    risk_level: str = Form("Pending"),
-    risk_score: Optional[float] = Form(None),
-    notes: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    """
-    US-06, US-09, US-12 & US-13: Uploads an EEG file, validates header integrity,
-    channel count, and flat-line/corrupted signals, assigns/reuses an anonymous SUBJ-ID,
-    and saves the anonymized record.
-    """
+async def _process_single_eeg_upload(
+    file: UploadFile,
+    subject_id: Optional[str],
+    risk_level: str,
+    risk_score: Optional[float],
+    notes: Optional[str],
+    current_user: User,
+    db: Session,
+) -> EEGRecord:
+    """Shared helper for single (US-06/US-12/US-13) and batch (US-14) EEG uploads."""
     original_name = Path(file.filename or "unknown.edf").name
     file_ext = Path(original_name).suffix.lower()
 
@@ -238,7 +195,8 @@ async def upload_and_anonymize_eeg(
     validation = validate_eeg_file(str(file_path))
     if not validation.get("valid"):
         if file_path.exists():
-            file_path.unlink()  # Delete invalid/corrupted file immediately
+            file_path.unlink()
+        db.rollback()
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"EEG Validation Failed: {validation.get('error', 'Invalid file header.')}",
@@ -269,6 +227,138 @@ async def upload_and_anonymize_eeg(
         f"Assigned {clean_subject_id} session #{session_number} (saved as {sanitized_filename})",
     )
     return record
+
+
+# ==================== US-07: Anonymous Patient Profile ====================
+
+@router.post("/subjects", response_model=SubjectProfileResponse, status_code=status.HTTP_201_CREATED)
+def create_anonymous_subject_profile(
+    payload: SubjectProfileCreate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    US-07: Creates an anonymous patient profile (age group, biological sex, optional baseline PHQ-9)
+    linked to a newly generated anonymous SUBJ-ID without storing PII.
+    """
+    subject_code = generate_unique_subject_id(db)
+    profile = SubjectProfile(
+        subject_code=subject_code,
+        age_group=payload.age_group.strip(),
+        biological_sex=payload.biological_sex.strip(),
+        baseline_phq9=payload.baseline_phq9,
+        is_archived=False,
+        created_by=current_user.id,
+    )
+    db.add(profile)
+    db.commit()
+    db.refresh(profile)
+
+    log_action(
+        db,
+        current_user.email,
+        "ANONYMOUS_SUBJECT_CREATED",
+        f"Created profile {subject_code} (age_group={profile.age_group}, sex={profile.biological_sex})",
+    )
+    return profile
+
+
+@router.get("/subjects", response_model=list[SubjectProfileResponse])
+def list_anonymous_subjects(
+    include_archived: bool = Query(default=False),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Lists anonymous subject profiles (Admin sees all; others see their own)."""
+    query = db.query(SubjectProfile)
+    if current_user.role != "admin":
+        query = query.filter(SubjectProfile.created_by == current_user.id)
+    if not include_archived or current_user.role != "admin":
+        query = query.filter(SubjectProfile.is_archived.is_(False))
+    return query.order_by(SubjectProfile.created_at.desc()).all()
+
+
+# ==================== US-06, US-09, US-12 & US-13: Single EEG Upload ====================
+
+@router.post("/upload", response_model=EEGRecordResponse, status_code=status.HTTP_201_CREATED)
+async def upload_and_anonymize_eeg(
+    file: UploadFile = File(...),
+    subject_id: Optional[str] = Form(None),
+    risk_level: str = Form("Pending"),
+    risk_score: Optional[float] = Form(None),
+    notes: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Single EEG file upload with header integrity and flat-line validation."""
+    return await _process_single_eeg_upload(
+        file=file,
+        subject_id=subject_id,
+        risk_level=risk_level,
+        risk_score=risk_score,
+        notes=notes,
+        current_user=current_user,
+        db=db,
+    )
+
+
+# ==================== US-14: Batch Multi-File EEG Upload ====================
+
+@router.post("/upload-batch", response_model=BatchUploadResponse, status_code=status.HTTP_201_CREATED)
+async def upload_eeg_batch(
+    files: list[UploadFile] = File(...),
+    subject_id: Optional[str] = Form(None),
+    risk_level: str = Form("Pending"),
+    notes: Optional[str] = Form(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    US-14: Batch multi-file EEG upload.
+    Validates each file independently so corrupted files are rejected without crashing valid ones.
+    """
+    if not files:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Please upload at least one EEG file.",
+        )
+
+    uploaded_records: list[EEGRecord] = []
+    failed_files: list[BatchFailedFile] = []
+
+    for f in files:
+        fname = Path(f.filename or "unknown.edf").name
+        try:
+            rec = await _process_single_eeg_upload(
+                file=f,
+                subject_id=subject_id,
+                risk_level=risk_level,
+                risk_score=None,
+                notes=notes,
+                current_user=current_user,
+                db=db,
+            )
+            uploaded_records.append(rec)
+        except HTTPException as exc:
+            failed_files.append(BatchFailedFile(filename=fname, error=str(exc.detail)))
+        except Exception as exc:
+            db.rollback()
+            failed_files.append(BatchFailedFile(filename=fname, error=str(exc)))
+
+    log_action(
+        db,
+        current_user.email,
+        "EEG_BATCH_UPLOADED",
+        f"Batch complete: {len(uploaded_records)} succeeded, {len(failed_files)} failed out of {len(files)}",
+    )
+
+    return BatchUploadResponse(
+        total_files=len(files),
+        succeeded_count=len(uploaded_records),
+        failed_count=len(failed_files),
+        uploaded_records=uploaded_records,
+        failed_files=failed_files,
+    )
 
 
 # ==================== US-08: Search & Filter Screenings ====================
